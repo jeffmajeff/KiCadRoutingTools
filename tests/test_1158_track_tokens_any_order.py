@@ -97,8 +97,9 @@ for kind, fields in (('segment', SEG), ('arc', ARC), ('via', VIA)):
                       == (1, 2, 3, 4) and segs[0].width == 0.2
                       and segs[0].layer == 'F.Cu' and segs[0].uuid == 'u-seg')
             else:
+                # each chord is the arc's width plus twice its sagitta (kicad_parser._arc_chord_cover)
                 ok = (len(segs) > 2 and all(s.locked and s.net_id == 7 and s.layer == 'B.Cu'
-                                            and s.width == 0.25 and s.uuid == 'u-arc'
+                                            and 0.25 <= s.width < 0.27 and s.uuid == 'u-arc'
                                             for s in segs)
                       and (segs[0].start_x, segs[0].start_y) == (0, 0)
                       and (round(segs[-1].end_x, 9), round(segs[-1].end_y, 9)) == (2, 0))

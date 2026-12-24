@@ -35,8 +35,18 @@ def run():
     arc_pieces = [s for s in segs if s.uuid == 'a']
     check("arc linearized into multiple straight segments", len(arc_pieces) >= 8)
     check("all pieces on the arc's net", all(s.net_id == 7 for s in segs))
-    check("all pieces on the arc's layer/width",
-          all(s.layer == 'F.Cu' and abs(s.width - 0.2) < 1e-9 for s in arc_pieces))
+    check("all pieces on the arc's layer",
+          all(s.layer == 'F.Cu' for s in arc_pieces))
+    # Each chord is widened by twice its sagitta, so its outer edge reaches the
+    # true arc's (radius 1 + w/2) and its inner edge the true inner edge.
+    def cover_ok(s):
+        mx, my = (s.start_x + s.end_x) / 2, (s.start_y + s.end_y) / 2
+        rmid = math.hypot(mx, my)
+        return (rmid + s.width / 2 >= 1.1 - 1e-6 and rmid - s.width / 2 <= 0.9 + 1e-6
+                and 0.2 <= s.width < 0.2 + 0.02)
+    check("arc chords widened to cover the true arc", all(cover_ok(s) for s in arc_pieces))
+    check("straight segment keeps its width",
+          all(abs(s.width - 0.2) < 1e-9 for s in segs if s.uuid == 's'))
 
     # Endpoints preserved exactly so the arc chains to its neighbours.
     starts = [(round(s.start_x, 6), round(s.start_y, 6)) for s in arc_pieces]

@@ -2758,6 +2758,34 @@ def _arc_to_segments(start: Tuple[float, float], mid: Tuple[float, float],
     return segments
 
 
+def _arc_chord_cover(start, mid, end, width: float
+                     ) -> List[Tuple[Tuple[float, float], Tuple[float, float], float]]:
+    """An arc of copper `width` wide as straight chords that cover it.
+
+    `_arc_to_segments` puts its vertices on the arc, so each chord cuts inside
+    the curve by its sagitta s = r - sqrt(r^2 - (L/2)^2), and the convex side
+    of the copper reads up to s closer to its neighbours than it is: a 0.75 mm
+    radius half-circle track in 16 chords is 3.6 um short, and the router put
+    a track 0.1977 mm from one under a 0.2 mm clearance (KiCad DRC flagged
+    it). Each chord is returned with width + 2s, which covers the true arc on
+    both sides. Returns (p0, p1, width) per chord; the file keeps its arcs."""
+    pairs = _arc_to_segments(start, mid, end)
+    (ax, ay), (bx, by), (cx, cy) = start, mid, end
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-10:
+        return [(p0, p1, width) for p0, p1 in pairs]
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
+          + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx)
+          + (cx * cx + cy * cy) * (bx - ax)) / d
+    r = math.hypot(ax - ux, ay - uy)
+    out = []
+    for p0, p1 in pairs:
+        half = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / 2
+        out.append((p0, p1, width + 2 * (r - math.sqrt(max(0.0, r * r - half * half)))))
+    return out
+
+
 _PTS_XY_OR_ARC_RE = re.compile(r'\(xy\s+(-?[\d.]+)\s+(-?[\d.]+)\)|' + _PTS_ARC_RE)
 
 
@@ -6676,8 +6704,9 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
         # Linearize each into straight Segments so the copper graph is complete
         # -- dropped, they fragmented arc-routed (human) boards into false gaps.
         # (The router never emits arcs; this only matters for ingested boards.)
-        for (p0, p1) in _arc_to_segments((sx, sy), (mx, my), (ex, ey)):
-            out.append(_seg(p0[0], p0[1], p1[0], p1[1], width, layer, net_id,
+        # Each chord is widened by its sagitta so it covers the true arc.
+        for (p0, p1, w) in _arc_chord_cover((sx, sy), (mx, my), (ex, ey), width):
+            out.append(_seg(p0[0], p0[1], p1[0], p1[1], w, layer, net_id,
                             uuid, locked))
 
     blocks, unbalanced = _track_blocks(content)
@@ -6857,10 +6886,10 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                 elif tag == 'gr_arc':
                     a, mid, b = _xy(blk, 'start'), _xy(blk, 'mid'), _xy(blk, 'end')
                     if a and mid and b:
-                        for p0, p1 in _arc_to_segments(a, mid, b):
+                        for p0, p1, cw in _arc_chord_cover(a, mid, b, w):
                             segments.append(Segment(
                                 start_x=p0[0], start_y=p0[1], end_x=p1[0], end_y=p1[1],
-                                width=w, layer=layer, net_id=nid, uuid=uuid, graphic=True,
+                                width=cw, layer=layer, net_id=nid, uuid=uuid, graphic=True,
                                 drawn_width=w, graphic_kind='arc'))
                 elif tag == 'gr_poly':
                     pts = poly_points_with_arcs(blk, lambda x, y: (x, y))
@@ -6952,12 +6981,12 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                         a, mid, b = (_xy(blk, 'start'), _xy(blk, 'mid'),
                                      _xy(blk, 'end'))
                         if a and mid and b:
-                            for p0, p1 in _arc_to_segments(a, mid, b):
+                            for p0, p1, cw in _arc_chord_cover(a, mid, b, w):
                                 g0, g1 = _g(*p0), _g(*p1)
                                 segments.append(Segment(
                                     start_x=g0[0], start_y=g0[1],
                                     end_x=g1[0], end_y=g1[1],
-                                    width=w, layer=layer, net_id=nid,
+                                    width=cw, layer=layer, net_id=nid,
                                     uuid=uuid, graphic=True,
                                     drawn_width=w, graphic_kind='arc'))
                     elif tag == 'fp_poly':
@@ -8674,10 +8703,10 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 e = (to_mm(track.GetEnd().x), to_mm(track.GetEnd().y))
             except Exception:
                 continue
-            for p0, p1 in _arc_to_segments(s, a_mid, e):
+            for p0, p1, cw in _arc_chord_cover(s, a_mid, e, to_mm(track.GetWidth())):
                 segments.append(Segment(
                     start_x=p0[0], start_y=p0[1], end_x=p1[0], end_y=p1[1],
-                    width=to_mm(track.GetWidth()),
+                    width=cw,
                     layer=get_layer_name(track.GetLayer()),
                     net_id=track.GetNetCode(),
                     uuid=_item_uuid(track),
@@ -8907,10 +8936,10 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                         _e0 = (to_mm(_d.GetEnd().x), to_mm(_d.GetEnd().y))
                     except Exception:
                         continue
-                    for _p0, _p1 in _arc_to_segments(_s0, _m0, _e0):
+                    for _p0, _p1, _cw in _arc_chord_cover(_s0, _m0, _e0, _w):
                         segments.append(Segment(
                             start_x=_p0[0], start_y=_p0[1], end_x=_p1[0], end_y=_p1[1],
-                            width=_w, layer=_ln, net_id=_nid, graphic=True,
+                            width=_cw, layer=_ln, net_id=_nid, graphic=True,
                             owner_ref=_owner, drawn_width=_w, graphic_kind='arc'))
                 elif _shape in (_POLY, _RECT, _CIRC):
                     # FILLED copper areas (#337): outline as graphic segments (parity
